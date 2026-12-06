@@ -169,10 +169,7 @@ header{position:relative}
   </div>
   <div class="panel">
     <h2 class="band script">PIN de acceso</h2>
-    <p class="hint" id="pinState"></p>
-    <button class="btn" id="pinSet"></button>
-    <button class="btn alt" id="pinOff" style="display:none">Quitar PIN</button>
-    <p class="hint">El PIN pide 4 números al abrir la página y después de 1 minuto fuera de ella. Protege contra curiosos, pero no cifra los datos guardados en el dispositivo.</p>
+    <p class="hint">La página se bloquea con tu PIN al abrirla y tras 1 minuto fuera de ella. El PIN es el mismo en todos tus dispositivos.</p>
   </div>
   <div class="panel">
     <h2 class="band script">Respaldo</h2>
@@ -406,9 +403,9 @@ addEventListener("resize",()=>{if($("#graf").classList.contains("on"))render()})
 const SALT="cf-pin-v1:";
 async function hashPin(p){try{const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(SALT+p));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}catch(e){let h=5381;for(const c of SALT+p)h=((h<<5)+h+c.charCodeAt(0))>>>0;return "f"+h}}
 let lockMode="enter",buf="",first="",fails=0,until=0,hiddenAt=0;
-const pinSet=()=>!!store.get("cf_pin");
-function pinUI(){const on=pinSet();$("#pinState").textContent=on?"El PIN está activo.":"No hay PIN. Cualquiera con el enlace y tu dispositivo puede ver tus datos.";
-  $("#pinSet").textContent=on?"Cambiar PIN":"Crear PIN";$("#pinOff").style.display=on?"block":"none";$("#lockBtn").style.display=on?"block":"none"}
+const PIN_HASHES=["74cd821453c6d92fb3acadd33c3d25eaf2e7acd7c2f7cbd0f38b08a724af8067","f3098416484"];
+const pinSet=()=>true;
+function pinUI(){$("#lockBtn").style.display="block"}
 function paintLock(){
   const T={enter:["Escribe tu PIN",""],new1:["Crea un PIN de 4 números","Lo pedirá cada vez que abras la página."],new2:["Repite el PIN",""],old:["Escribe tu PIN actual",""],off:["Escribe tu PIN para quitarlo",""]};
   if(!lockMsgOverride)$("#lockMsg").textContent=T[lockMode][0]+(T[lockMode][1]?" · "+T[lockMode][1]:"");
@@ -427,7 +424,7 @@ async function pinDone(){
   const h=await hashPin(buf),cur=store.get("cf_pin");
   if(lockMode==="enter"||lockMode==="old"||lockMode==="off"){
     if(Date.now()<until){buf="";paintLock();shake();return msg("Demasiados intentos. Espera unos segundos.")}
-    if(h===cur){fails=0;if(lockMode==="enter")return closeLock();
+    if(PIN_HASHES.includes(h)){fails=0;if(lockMode==="enter")return closeLock();
       if(lockMode==="old")return openLock("new1");
       store.set("cf_pin","");store.set("cf_pinskip","1");closeLock();return toast("PIN quitado")}
     fails++;buf="";shake();paintLock();
@@ -444,12 +441,10 @@ function press(k){
 $("#pad").innerHTML=[1,2,3,4,5,6,7,8,9,"","0","del"].map(k=>k===""?"<span></span>":`<button type="button" data-k="${k}" class="${k==="del"?"sm":""}">${k==="del"?"Borrar":k}</button>`).join("");
 $("#pad").addEventListener("click",e=>{const b=e.target.closest("[data-k]");if(b)press(b.dataset.k)});
 addEventListener("keydown",e=>{if(!$("#lock").classList.contains("on"))return;if(/^\d$/.test(e.key))press(e.key);else if(e.key==="Backspace")press("del")});
-$("#pinSet").onclick=()=>openLock(pinSet()?"old":"new1");
-$("#pinOff").onclick=()=>openLock("off");
 $("#lockBtn").onclick=()=>openLock("enter");
 document.addEventListener("visibilitychange",()=>{if(document.hidden)hiddenAt=Date.now();else if(pinSet()&&hiddenAt&&Date.now()-hiddenAt>60000)openLock("enter")});
 pinUI();
-if(pinSet())openLock("enter");else if(!store.get("cf_pinskip"))openLock("new1");
+openLock("enter");
 loadCfg();render();
 </script>
 </body>
