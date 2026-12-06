@@ -63,12 +63,31 @@ canvas{width:100%;height:260px;display:block}
 .alert{border-radius:10px;padding:10px;text-align:center;font-weight:bold;margin-top:8px}
 .alert.ok{background:var(--green)}.alert.bad{background:var(--red)}
 .empty{opacity:.75;text-align:center;padding:14px}
+
+#lock{position:fixed;inset:0;z-index:100;display:none;flex-direction:column;align-items:center;justify-content:center;padding:20px;text-align:center;
+ background:linear-gradient(rgba(58,10,10,.82),rgba(40,6,6,.92)),url(sabrina.jpg) center/cover no-repeat}
+#lock.on{display:flex}
+#lock h2{margin:0;font-size:clamp(2.2rem,9vw,3rem);color:var(--light)}
+#lock p{margin:6px 0 18px;min-height:1.4em}
+.dots{display:flex;gap:16px;margin-bottom:22px}
+.dots i{width:16px;height:16px;border-radius:50%;border:2px solid var(--cream)}
+.dots i.f{background:var(--cream)}
+.dots.shake{animation:sh .4s}
+@keyframes sh{20%,60%{transform:translateX(-10px)}40%,80%{transform:translateX(10px)}}
+.pad{display:grid;grid-template-columns:repeat(3,76px);gap:12px}
+.pad button{height:76px;border-radius:50%;border:1px solid var(--rose);background:rgba(58,10,10,.6);color:var(--cream);font:inherit;font-style:normal;font-size:1.8rem;cursor:pointer}
+.pad button:active{background:var(--cream);color:var(--darker)}
+.pad .sm{font-size:1rem;font-style:italic;border:0;background:transparent}
+.lockx{margin-top:18px;background:transparent;border:0;color:var(--cream);font:inherit;text-decoration:underline;font-size:1rem;cursor:pointer}
+#lockBtn{position:absolute;right:12px;top:calc(12px + env(safe-area-inset-top));display:none;border:1px solid var(--rose);background:rgba(58,10,10,.6);color:var(--cream);border-radius:20px;padding:6px 12px;font:inherit;cursor:pointer}
+header{position:relative}
 </style>
 </head>
 <body>
 <header>
   <h1 class="script">Control Financiero Inteligente</h1>
   <p id="sub"></p>
+  <button id="lockBtn" type="button">🔒 Bloquear</button>
 </header>
 <nav id="nav">
   <button data-t="reg" class="on">Registrar</button>
@@ -149,6 +168,13 @@ canvas{width:100%;height:260px;display:block}
     <button class="btn alt" id="resetDic">Restaurar diccionario original</button>
   </div>
   <div class="panel">
+    <h2 class="band script">PIN de acceso</h2>
+    <p class="hint" id="pinState"></p>
+    <button class="btn" id="pinSet"></button>
+    <button class="btn alt" id="pinOff" style="display:none">Quitar PIN</button>
+    <p class="hint">El PIN pide 4 números al abrir la página y después de 1 minuto fuera de ella. Protege contra curiosos, pero no cifra los datos guardados en el dispositivo.</p>
+  </div>
+  <div class="panel">
     <h2 class="band script">Respaldo</h2>
     <div class="row"><button class="btn alt" id="exCsv">Exportar CSV (Excel)</button><button class="btn alt" id="exJson">Respaldo JSON</button></div>
     <label style="margin-top:12px">Restaurar respaldo JSON</label>
@@ -159,6 +185,10 @@ canvas{width:100%;height:260px;display:block}
   </div>
 </section>
 </main>
+<div id="lock"><h2 class="script">Control Financiero</h2><p id="lockMsg"></p>
+ <div class="dots" id="dots"><i></i><i></i><i></i><i></i></div>
+ <div class="pad" id="pad"></div>
+ <button class="lockx" id="lockX" style="display:none"></button></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -371,6 +401,55 @@ $("#demo").onclick=()=>{if(movs.length&&!confirm("Se agregarán datos de ejemplo
    mk(-2,19,"Imprevisto llanta ponchada",180),mk(-1,7,"Gasolina moto",200),mk(-1,15,"Retiro ahorro para medicina",100),mk(0,12,"Almuerzo baleadas",85),mk(0,16,"Bote con agua",25),mk(0,17,"Refresco",30));
   save();render();toast("✓ Datos de ejemplo cargados")};
 addEventListener("resize",()=>{if($("#graf").classList.contains("on"))render()});
+
+/* ---- PIN ---- */
+const SALT="cf-pin-v1:";
+async function hashPin(p){try{const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(SALT+p));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}catch(e){let h=5381;for(const c of SALT+p)h=((h<<5)+h+c.charCodeAt(0))>>>0;return "f"+h}}
+let lockMode="enter",buf="",first="",fails=0,until=0,hiddenAt=0;
+const pinSet=()=>!!store.get("cf_pin");
+function pinUI(){const on=pinSet();$("#pinState").textContent=on?"El PIN está activo.":"No hay PIN. Cualquiera con el enlace y tu dispositivo puede ver tus datos.";
+  $("#pinSet").textContent=on?"Cambiar PIN":"Crear PIN";$("#pinOff").style.display=on?"block":"none";$("#lockBtn").style.display=on?"block":"none"}
+function paintLock(){
+  const T={enter:["Escribe tu PIN",""],new1:["Crea un PIN de 4 números","Lo pedirá cada vez que abras la página."],new2:["Repite el PIN",""],old:["Escribe tu PIN actual",""],off:["Escribe tu PIN para quitarlo",""]};
+  if(!lockMsgOverride)$("#lockMsg").textContent=T[lockMode][0]+(T[lockMode][1]?" · "+T[lockMode][1]:"");
+  $$("#dots i").forEach((d,i)=>d.classList.toggle("f",i<buf.length));
+  const x=$("#lockX");
+  if(lockMode==="new1"&&!pinSet()){x.style.display="inline";x.textContent="Ahora no";x.onclick=()=>{store.set("cf_pinskip","1");closeLock()}}
+  else if(lockMode!=="enter"){x.style.display="inline";x.textContent="Cancelar";x.onclick=closeLock}
+  else x.style.display="none";
+}
+let lockMsgOverride=false;
+function openLock(m){lockMode=m;buf="";first="";lockMsgOverride=false;$("#lock").classList.add("on");paintLock()}
+function closeLock(){$("#lock").classList.remove("on");buf="";pinUI()}
+function msg(t){lockMsgOverride=true;$("#lockMsg").textContent=t}
+function shake(){const d=$("#dots");d.classList.remove("shake");void d.offsetWidth;d.classList.add("shake")}
+async function pinDone(){
+  const h=await hashPin(buf),cur=store.get("cf_pin");
+  if(lockMode==="enter"||lockMode==="old"||lockMode==="off"){
+    if(Date.now()<until){buf="";paintLock();shake();return msg("Demasiados intentos. Espera unos segundos.")}
+    if(h===cur){fails=0;if(lockMode==="enter")return closeLock();
+      if(lockMode==="old")return openLock("new1");
+      store.set("cf_pin","");store.set("cf_pinskip","1");closeLock();return toast("PIN quitado")}
+    fails++;buf="";shake();paintLock();
+    if(fails>=5){until=Date.now()+30000;fails=0;return msg("Demasiados intentos. Espera 30 segundos.")}
+    return msg("PIN incorrecto")}
+  if(lockMode==="new1"){first=buf;buf="";lockMode="new2";lockMsgOverride=false;return paintLock()}
+  if(lockMode==="new2"){if(buf===first){store.set("cf_pin",h);store.set("cf_pinskip","1");closeLock();return toast("✓ PIN guardado")}
+    buf="";first="";lockMode="new1";shake();paintLock();return msg("No coinciden. Intenta de nuevo.")}
+}
+function press(k){
+  if(!$("#lock").classList.contains("on"))return;
+  if(k==="del")buf=buf.slice(0,-1);else if(buf.length<4)buf+=k;
+  lockMsgOverride=false;paintLock();if(buf.length===4)setTimeout(pinDone,120)}
+$("#pad").innerHTML=[1,2,3,4,5,6,7,8,9,"","0","del"].map(k=>k===""?"<span></span>":`<button type="button" data-k="${k}" class="${k==="del"?"sm":""}">${k==="del"?"Borrar":k}</button>`).join("");
+$("#pad").addEventListener("click",e=>{const b=e.target.closest("[data-k]");if(b)press(b.dataset.k)});
+addEventListener("keydown",e=>{if(!$("#lock").classList.contains("on"))return;if(/^\d$/.test(e.key))press(e.key);else if(e.key==="Backspace")press("del")});
+$("#pinSet").onclick=()=>openLock(pinSet()?"old":"new1");
+$("#pinOff").onclick=()=>openLock("off");
+$("#lockBtn").onclick=()=>openLock("enter");
+document.addEventListener("visibilitychange",()=>{if(document.hidden)hiddenAt=Date.now();else if(pinSet()&&hiddenAt&&Date.now()-hiddenAt>60000)openLock("enter")});
+pinUI();
+if(pinSet())openLock("enter");else if(!store.get("cf_pinskip"))openLock("new1");
 loadCfg();render();
 </script>
 </body>
