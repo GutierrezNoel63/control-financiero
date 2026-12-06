@@ -69,7 +69,7 @@ canvas{width:100%;height:260px;display:block}
 #lock.on{display:flex}
 #lock h2{margin:0;font-size:clamp(2.2rem,9vw,3rem);color:var(--light)}
 #lock p{margin:6px 0 18px;min-height:1.4em}
-.dots{display:flex;gap:16px;margin-bottom:22px}
+.dots{display:flex;gap:14px;margin-bottom:22px}
 .dots i{width:16px;height:16px;border-radius:50%;border:2px solid var(--cream)}
 .dots i.f{background:var(--cream)}
 .dots.shake{animation:sh .4s}
@@ -153,9 +153,9 @@ header{position:relative}
 <section id="cfg">
   <div class="panel">
     <h2 class="band script">Parámetros</h2>
-    <label>Presupuesto diario (L)</label><input id="p_diario" type="number" inputmode="decimal">
     <label>Presupuesto semanal (L)</label><input id="p_semanal" type="number" inputmode="decimal">
-    <label>Meta de ahorro semanal (L)</label><input id="p_meta" type="number" inputmode="decimal">
+    <label>% de ahorro (se aparta del presupuesto)</label><input id="p_pct" type="number" inputmode="decimal" min="0" max="90">
+    <p class="hint" id="p_prev"></p>
     <label>Ahorro inicial (L)</label><input id="p_ini" type="number" inputmode="decimal">
     <label>Umbral gasto hormiga (L por compra)</label><input id="p_horm" type="number" inputmode="decimal">
     <button class="btn" id="saveCfg">Guardar parámetros</button>
@@ -169,7 +169,8 @@ header{position:relative}
   </div>
   <div class="panel">
     <h2 class="band script">PIN de acceso</h2>
-    <p class="hint">La página se bloquea con tu PIN al abrirla y tras 1 minuto fuera de ella. El PIN es el mismo en todos tus dispositivos.</p>
+    <p class="hint">Tus datos se guardan <b>cifrados</b> con tu PIN de 6 números. Sin el PIN no se pueden leer, ni siquiera inspeccionando la página. Usa el mismo PIN en todos tus dispositivos.</p>
+    <div class="row"><button class="btn alt" id="pinSet">Cambiar PIN</button><button class="btn alt" id="lockNow">Bloquear ahora</button></div>
   </div>
   <div class="panel">
     <h2 class="band script">Respaldo</h2>
@@ -183,7 +184,7 @@ header{position:relative}
 </section>
 </main>
 <div id="lock"><h2 class="script">Control Financiero</h2><p id="lockMsg"></p>
- <div class="dots" id="dots"><i></i><i></i><i></i><i></i></div>
+ <div class="dots" id="dots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
  <div class="pad" id="pad"></div>
  <button class="lockx" id="lockX" style="display:none"></button></div>
 <div class="toast" id="toast"></div>
@@ -270,14 +271,28 @@ regalo=Entretenimiento
 depósito=Ingreso / Pago
 deposito=Ingreso / Pago
 compra=Compras y Hogar`;
-const CFG0={diario:350,semanal:1500,meta:300,ini:1000,horm:30};
+const CFG0={semanal:1500,pct:20,ini:1000,horm:30};
 const LS={m:"cf_movs",c:"cf_cfg",d:"cf_dic"};
 const mem={};const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return mem[k]??null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){mem[k]=v}}};
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
-let movs=JSON.parse(store.get(LS.m)||"[]");
-let cfg=Object.assign({},CFG0,JSON.parse(store.get(LS.c)||"{}"));
-let dicTxt=store.get(LS.d)||DIC0;
-const save=()=>{store.set(LS.m,JSON.stringify(movs));store.set(LS.c,JSON.stringify(cfg));store.set(LS.d,dicTxt)};
+let movs=[],cfg=Object.assign({},CFG0),dicTxt=DIC0;
+const ENC="cf_enc";
+let KEY=null,SALTB=null;
+const b64=u=>{let s="";for(let i=0;i<u.length;i+=8192)s+=String.fromCharCode.apply(null,u.subarray(i,i+8192));return btoa(s)};
+const unb64=t=>Uint8Array.from(atob(t),c=>c.charCodeAt(0));
+async function deriveKey(pin,salt){const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pin),"PBKDF2",false,["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2",salt,iterations:250000,hash:"SHA-256"},km,{name:"AES-GCM",length:256},false,["encrypt","decrypt"])}
+async function encBlob(){const iv=crypto.getRandomValues(new Uint8Array(12));
+  const ct=new Uint8Array(await crypto.subtle.encrypt({name:"AES-GCM",iv},KEY,new TextEncoder().encode(JSON.stringify({movs,cfg,dicTxt}))));
+  return JSON.stringify({s:SALTB,iv:b64(iv),ct:b64(ct)})}
+const save=()=>{if(KEY)encBlob().then(b=>store.set(ENC,b))};
+async function unlockWith(pin){const o=JSON.parse(store.get(ENC));const k=await deriveKey(pin,unb64(o.s));
+  const pt=await crypto.subtle.decrypt({name:"AES-GCM",iv:unb64(o.iv)},k,unb64(o.ct));
+  const d=JSON.parse(new TextDecoder().decode(pt));KEY=k;SALTB=o.s;movs=d.movs||[];cfg=Object.assign({},CFG0,d.cfg);dicTxt=d.dicTxt||DIC0}
+async function setPin(pin){const salt=crypto.getRandomValues(new Uint8Array(16));SALTB=b64(salt);KEY=await deriveKey(pin,salt);
+  if(!store.get(ENC)){ // primera vez: migrar datos antiguos sin cifrar, si existen
+    try{const m=store.get("cf_movs"),c=store.get("cf_cfg"),d=store.get("cf_dic");if(m)movs=JSON.parse(m);if(c)cfg=Object.assign({},CFG0,JSON.parse(c));if(d)dicTxt=d}catch(e){}}
+  store.set(ENC,await encBlob());try{["cf_movs","cf_cfg","cf_dic","cf_pin","cf_pinskip"].forEach(k=>localStorage.removeItem(k))}catch(e){}}
 const L=n=>"L "+(+n||0).toLocaleString("es-HN",{minimumFractionDigits:2,maximumFractionDigits:2});
 const norm=s=>s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g,"");
 function dic(){return dicTxt.split("\n").map(l=>l.split("=")).filter(a=>a.length>=2&&a[0].trim()).map(a=>[norm(a[0].trim()),a.slice(1).join("=").trim()])}
@@ -301,27 +316,33 @@ function render(){
   const now=new Date(),today=day0(now),tom=addD(today,1);
   $("#sub").textContent="Semana del "+fmtD(weekStart(now))+" al "+fmtD(addD(weekStart(now),6))+" · Hoy: "+fmtD(now);
   // HOY
-  const hoy=between(today,tom),gHoy=sum(hoy.filter(tipo("Gasto"))),pct=cfg.diario?gHoy/cfg.diario*100:0;
-  const sc=pct<70?"v":pct<=100?"a":"r",st=(sc=="v"?"● VERDE":sc=="a"?"● AMARILLO":"● ROJO")+" · "+Math.round(pct)+"%";
+  const gastable=cfg.semanal*(1-cfg.pct/100),apartado=cfg.semanal*cfg.pct/100,diario=gastable/7;
+  const ws=weekStart(now),we=addD(ws,7),pws=addD(ws,-7);
+  const gSem=sum(between(ws,we).filter(tipo("Gasto"))),gPrev=sum(between(pws,ws).filter(tipo("Gasto")));
+  const hoy=between(today,tom),gHoy=sum(hoy.filter(tipo("Gasto")));
+  const pd=diario?gHoy/diario*100:0,pw=gastable?gSem/gastable*100:0,pm=Math.max(pd,pw);
+  const sc=(pw>=100||pd>=100)?"r":pm>=70?"a":"v",st=(sc=="v"?"● VERDE":sc=="a"?"● AMARILLO":"● ROJO")+" · "+Math.round(pm)+"%";
   const last=[...hoy].sort((a,b)=>b.ts-a.ts)[0];
-  const h=k("Gastado hoy",L(gHoy))+k("Presupuesto disponible hoy",L(cfg.diario-gHoy))+k("Semáforo diario",st,"sem "+sc)+k("Movimientos hoy",hoy.length)
+  const box=(t,m,c)=>`<div class="kpi wide ${c}"><small>${t}</small><span style="font-size:.98rem">${m}</span></div>`;
+  const aviso=gSem>=gastable?box("⚠ Estás usando tu ahorro","Ya gastaste lo gastable de la semana ("+L(gastable)+"). Lo que gastes ahora sale de tus "+L(apartado)+" de ahorro.","sem r")
+    :box("Para no tocar tu ahorro","Te quedan "+L(gastable-gSem)+" esta semana · ahorro apartado: "+L(apartado),pw>=80?"sem a":"");
+  const h=k("Gastado hoy",L(gHoy))+k("Disponible hoy (sin ahorro)",L(diario-gHoy))+k("Semáforo de estado",st,"sem "+sc)+k("Movimientos hoy",hoy.length)+aviso
     +(last?k("Último movimiento",last.concepto)+k("Monto",L(last.monto))+k("Categoría",last.cat)+k("Hora",fmtT(last.ts)):k("Último movimiento","—","",true));
   $("#hoy").innerHTML=h;$("#hoy2").innerHTML=h;
   // SEMANA
-  const ws=weekStart(now),we=addD(ws,7),pws=addD(ws,-7);
-  const gSem=sum(between(ws,we).filter(tipo("Gasto"))),gPrev=sum(between(pws,ws).filter(tipo("Gasto")));
   const ms=monthStart(now),me=addM(ms,1),dEl=Math.max(1,Math.floor((today-ms)/864e5)+1),dTot=Math.round((me-ms)/864e5);
-  const gMes=sum(between(ms,me).filter(tipo("Gasto"))),prom=gMes/dEl,proy=prom*dTot,eq=cfg.semanal*4.33;
+  const gMes=sum(between(ms,me).filter(tipo("Gasto"))),prom=gMes/dEl,proy=prom*dTot,eq=gastable*4.33;
   $("#sem").innerHTML=k("Gastado esta semana",L(gSem))+k("Gastado semana pasada",L(gPrev))
-    +k("Variación vs semana pasada",gPrev?((gSem-gPrev)/gPrev*100).toFixed(1)+"%":"n/d")+k("Disponible esta semana",L(cfg.semanal-gSem))
-    +k("Promedio diario del mes",L(prom))+k("Proyección de gasto mensual",L(proy))+k("Presupuesto mensual equiv. (sem × 4.33)",L(eq));
+    +k("Variación vs semana pasada",gPrev?((gSem-gPrev)/gPrev*100).toFixed(1)+"%":"n/d")+k("Disponible esta semana (sin ahorro)",L(gastable-gSem))
+    +k("Presupuesto semanal",L(cfg.semanal))+k("Ahorro apartado ("+cfg.pct+"%)",L(apartado))
+    +k("Promedio diario del mes",L(prom))+k("Proyección de gasto mensual",L(proy))+k("Presupuesto mensual (gastable × 4.33)",L(eq));
   $("#alerta").innerHTML=proy<=eq?`<div class="alert ok">✓ Dentro del presupuesto</div>`:`<div class="alert bad">⚠ Proyección supera el presupuesto por ${L(proy-eq)}</div>`;
   // AHORROS
   const ap=a=>sum(a.filter(tipo("Aporte a Ahorro"))),re=a=>sum(a.filter(tipo("Retiro de Ahorro")));
   const saldo=cfg.ini+ap(movs)-re(movs),netSem=ap(between(ws,we))-re(between(ws,we)),netMes=ap(between(ms,me))-re(between(ms,me));
   const proyAh=saldo+(netMes/dEl)*(dTot-dEl);
-  $("#aho").innerHTML=k("Saldo total ahorrado",L(saldo))+k("Ahorro neto esta semana",L(netSem))
-    +k("Cumplimiento meta semanal",cfg.meta?Math.round(netSem/cfg.meta*100)+"%":"n/d")+k("Proyección ahorro fin de mes",L(proyAh));
+  $("#aho").innerHTML=k("Saldo total ahorrado",L(saldo))+k("Ahorro neto esta semana",L(netSem))+k("Ahorro apartado de la semana",L(apartado))
+    +k("Cumplimiento meta semanal",apartado?Math.round(netSem/apartado*100)+"%":"n/d")+k("Proyección ahorro fin de mes",L(proyAh));
   // FUGAS
   const gm=between(ms,me).filter(tipo("Gasto")),by={};gm.forEach(m=>by[m.cat]=(by[m.cat]||0)+m.monto);
   const rk=Object.entries(by).sort((a,b)=>b[1]-a[1]),tot=sum(gm),mx=rk[0]?rk[0][1]:1;
@@ -355,12 +376,13 @@ function bars(id,labels,series,colors){
       if(v>0&&series.length===1){x.fillStyle="#ead9cc";x.fillText(Math.round(v),bx+bw/2,h-pad.b-bh-4)}});
     x.fillStyle="#ead9cc";x.fillText(lb,cx,h-10)})}
 function donut(id,entries){
-  const {x,w,h}=cv(id),cx=w/2,cy=h/2,R=Math.min(w,h)/2-8,tot=sum(entries,e=>e[1]);
+  const {x,w,h}=cv(id),cx=w/2,cy=h/2,R=Math.max(10,Math.min(w,h)/2-8),tot=sum(entries,e=>e[1]);
   if(!tot){x.fillStyle="#ead9cc";x.font="italic 15px 'Times New Roman'";x.textAlign="center";x.fillText("Sin gastos este mes",cx,cy);return}
   let a=-Math.PI/2;entries.forEach(([c,v],i)=>{const d=v/tot*Math.PI*2;x.beginPath();x.moveTo(cx,cy);x.arc(cx,cy,R,a,a+d);x.closePath();x.fillStyle=COL[i%COL.length];x.fill();a+=d});
   x.beginPath();x.arc(cx,cy,R*.58,0,7);x.fillStyle="#3a0a0a";x.fill();
   x.fillStyle="#f5e6dc";x.textAlign="center";x.font="italic bold 16px 'Times New Roman'";x.fillText(L(tot),cx,cy+5)}
 function drawCharts(by,rk,ms,today){
+  if(!$("#graf").classList.contains("on"))return;
   donut("#c1",rk);$("#l1").innerHTML=rk.map(([c,v],i)=>`<span><i style="background:${COL[i%COL.length]}"></i>${c}</span>`).join("");
   const d7=[...Array(7)].map((_,i)=>addD(today,i-6));
   bars("#c2",d7.map(d=>["D","L","M","M","J","V","S"][d.getDay()]+" "+d.getDate()),[d7.map(d=>sum(between(d,addD(d,1)).filter(tipo("Gasto"))))],["#e3b9ae"]);
@@ -382,8 +404,11 @@ $("#nav").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)
   $$("#nav button").forEach(x=>x.classList.toggle("on",x===b));$$("section").forEach(s=>s.classList.toggle("on",s.id===b.dataset.t));
   window.scrollTo({top:0});render()});
 $("#lista").addEventListener("click",e=>{const b=e.target.closest("[data-del]");if(!b||!confirm("¿Eliminar este movimiento?"))return;movs=movs.filter(m=>m.id!==b.dataset.del);save();render()});
-function loadCfg(){$("#p_diario").value=cfg.diario;$("#p_semanal").value=cfg.semanal;$("#p_meta").value=cfg.meta;$("#p_ini").value=cfg.ini;$("#p_horm").value=cfg.horm;$("#dic").value=dicTxt}
-$("#saveCfg").onclick=()=>{cfg={diario:+$("#p_diario").value||0,semanal:+$("#p_semanal").value||0,meta:+$("#p_meta").value||0,ini:+$("#p_ini").value||0,horm:+$("#p_horm").value||0};save();render();toast("✓ Parámetros guardados")};
+function prevCfg(){const sm=+$("#p_semanal").value||0,pc=Math.min(90,Math.max(0,+$("#p_pct").value||0)),g=sm*(1-pc/100);
+  $("#p_prev").textContent="Podrás gastar "+L(g)+" por semana ("+L(g/7)+" al día) y se aparta "+L(sm*pc/100)+" de ahorro. Si llegas al límite gastable, el semáforo se pone en rojo."}
+function loadCfg(){$("#p_semanal").value=cfg.semanal;$("#p_pct").value=cfg.pct;$("#p_ini").value=cfg.ini;$("#p_horm").value=cfg.horm;$("#dic").value=dicTxt;prevCfg()}
+$("#p_semanal").oninput=prevCfg;$("#p_pct").oninput=prevCfg;
+$("#saveCfg").onclick=()=>{cfg={semanal:+$("#p_semanal").value||0,pct:Math.min(90,Math.max(0,+$("#p_pct").value||0)),ini:+$("#p_ini").value||0,horm:+$("#p_horm").value||0};save();render();loadCfg();toast("✓ Parámetros guardados")};
 $("#saveDic").onclick=()=>{dicTxt=$("#dic").value;save();toast("✓ Diccionario guardado")};
 $("#resetDic").onclick=()=>{if(confirm("¿Restaurar el diccionario original?")){dicTxt=DIC0;save();loadCfg();toast("Diccionario restaurado")}};
 function dl(name,txt,type){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([txt],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
@@ -399,52 +424,54 @@ $("#demo").onclick=()=>{if(movs.length&&!confirm("Se agregarán datos de ejemplo
   save();render();toast("✓ Datos de ejemplo cargados")};
 addEventListener("resize",()=>{if($("#graf").classList.contains("on"))render()});
 
-/* ---- PIN ---- */
-const SALT="cf-pin-v1:";
-async function hashPin(p){try{const b=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(SALT+p));return [...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,"0")).join("")}catch(e){let h=5381;for(const c of SALT+p)h=((h<<5)+h+c.charCodeAt(0))>>>0;return "f"+h}}
-let lockMode="enter",buf="",first="",fails=0,until=0,hiddenAt=0;
-const PIN_HASHES=["74cd821453c6d92fb3acadd33c3d25eaf2e7acd7c2f7cbd0f38b08a724af8067","f3098416484"];
-const pinSet=()=>true;
-function pinUI(){$("#lockBtn").style.display="block"}
+/* ---- PIN (cifrado) ---- */
+const N=6;
+let lockMode="enter",buf="",first="",fails=0,until=0,hiddenAt=0,lockMsgOverride=false,busy=false;
+function pinUI(){$("#lockBtn").style.display=KEY?"block":"none"}
 function paintLock(){
-  const T={enter:["Escribe tu PIN",""],new1:["Crea un PIN de 4 números","Lo pedirá cada vez que abras la página."],new2:["Repite el PIN",""],old:["Escribe tu PIN actual",""],off:["Escribe tu PIN para quitarlo",""]};
+  const T={enter:["Escribe tu PIN",""],new1:[KEY?"Crea tu nuevo PIN de 6 números":"Crea tu PIN de 6 números",KEY?"":"Cifrará todos tus datos. Si lo olvidas no se puede recuperar."],new2:["Repite el PIN",""]};
   if(!lockMsgOverride)$("#lockMsg").textContent=T[lockMode][0]+(T[lockMode][1]?" · "+T[lockMode][1]:"");
   $$("#dots i").forEach((d,i)=>d.classList.toggle("f",i<buf.length));
   const x=$("#lockX");
-  if(lockMode==="new1"&&!pinSet()){x.style.display="inline";x.textContent="Ahora no";x.onclick=()=>{store.set("cf_pinskip","1");closeLock()}}
-  else if(lockMode!=="enter"){x.style.display="inline";x.textContent="Cancelar";x.onclick=closeLock}
+  if(lockMode==="enter"){x.style.display="inline";x.textContent="Olvidé mi PIN";x.onclick=forgot}
+  else if(KEY){x.style.display="inline";x.textContent="Cancelar";x.onclick=closeLock}
   else x.style.display="none";
 }
-let lockMsgOverride=false;
+function forgot(){if(!confirm("Olvidar el PIN borra TODOS los datos de este dispositivo (están cifrados y no se pueden recuperar). ¿Borrar y empezar de nuevo?"))return;
+  try{["cf_enc","cf_movs","cf_cfg","cf_dic"].forEach(k=>localStorage.removeItem(k))}catch(e){}
+  mem[ENC]=null;KEY=null;movs=[];cfg=Object.assign({},CFG0);dicTxt=DIC0;render();openLock("new1")}
 function openLock(m){lockMode=m;buf="";first="";lockMsgOverride=false;$("#lock").classList.add("on");paintLock()}
 function closeLock(){$("#lock").classList.remove("on");buf="";pinUI()}
 function msg(t){lockMsgOverride=true;$("#lockMsg").textContent=t}
 function shake(){const d=$("#dots");d.classList.remove("shake");void d.offsetWidth;d.classList.add("shake")}
 async function pinDone(){
-  const h=await hashPin(buf),cur=store.get("cf_pin");
-  if(lockMode==="enter"||lockMode==="old"||lockMode==="off"){
-    if(Date.now()<until){buf="";paintLock();shake();return msg("Demasiados intentos. Espera unos segundos.")}
-    if(PIN_HASHES.includes(h)){fails=0;if(lockMode==="enter")return closeLock();
-      if(lockMode==="old")return openLock("new1");
-      store.set("cf_pin","");store.set("cf_pinskip","1");closeLock();return toast("PIN quitado")}
-    fails++;buf="";shake();paintLock();
-    if(fails>=5){until=Date.now()+30000;fails=0;return msg("Demasiados intentos. Espera 30 segundos.")}
-    return msg("PIN incorrecto")}
-  if(lockMode==="new1"){first=buf;buf="";lockMode="new2";lockMsgOverride=false;return paintLock()}
-  if(lockMode==="new2"){if(buf===first){store.set("cf_pin",h);store.set("cf_pinskip","1");closeLock();return toast("✓ PIN guardado")}
-    buf="";first="";lockMode="new1";shake();paintLock();return msg("No coinciden. Intenta de nuevo.")}
+  const pin=buf;busy=true;
+  try{
+    if(lockMode==="enter"){
+      if(Date.now()<until){buf="";paintLock();shake();return msg("Demasiados intentos. Espera unos segundos.")}
+      msg("Verificando…");
+      try{await unlockWith(pin);fails=0;closeLock();loadCfg();render();return}
+      catch(e){fails++;buf="";shake();paintLock();if(fails>=5){until=Date.now()+30000;fails=0;return msg("Demasiados intentos. Espera 30 segundos.")}return msg("PIN incorrecto")}}
+    if(lockMode==="new1"){first=pin;buf="";lockMode="new2";lockMsgOverride=false;return paintLock()}
+    if(lockMode==="new2"){
+      if(pin!==first){buf="";first="";lockMode="new1";shake();paintLock();return msg("No coinciden. Intenta de nuevo.")}
+      msg("Guardando…");await setPin(pin);closeLock();loadCfg();render();return toast("✓ PIN guardado, datos cifrados")}
+  }finally{busy=false}
 }
 function press(k){
-  if(!$("#lock").classList.contains("on"))return;
-  if(k==="del")buf=buf.slice(0,-1);else if(buf.length<4)buf+=k;
-  lockMsgOverride=false;paintLock();if(buf.length===4)setTimeout(pinDone,120)}
+  if(busy||!$("#lock").classList.contains("on"))return;
+  if(k==="del")buf=buf.slice(0,-1);else if(buf.length<N)buf+=k;
+  lockMsgOverride=false;paintLock();if(buf.length===N)setTimeout(pinDone,120)}
 $("#pad").innerHTML=[1,2,3,4,5,6,7,8,9,"","0","del"].map(k=>k===""?"<span></span>":`<button type="button" data-k="${k}" class="${k==="del"?"sm":""}">${k==="del"?"Borrar":k}</button>`).join("");
 $("#pad").addEventListener("click",e=>{const b=e.target.closest("[data-k]");if(b)press(b.dataset.k)});
 addEventListener("keydown",e=>{if(!$("#lock").classList.contains("on"))return;if(/^\d$/.test(e.key))press(e.key);else if(e.key==="Backspace")press("del")});
-$("#lockBtn").onclick=()=>openLock("enter");
-document.addEventListener("visibilitychange",()=>{if(document.hidden)hiddenAt=Date.now();else if(pinSet()&&hiddenAt&&Date.now()-hiddenAt>60000)openLock("enter")});
+async function lockNow(){if(KEY){try{store.set(ENC,await encBlob())}catch(e){}}KEY=null;movs=[];cfg=Object.assign({},CFG0);dicTxt=DIC0;render();pinUI();openLock("enter")}
+$("#pinSet").onclick=()=>openLock("new1");
+$("#lockNow").onclick=lockNow;$("#lockBtn").onclick=lockNow;
+document.addEventListener("visibilitychange",()=>{if(document.hidden)hiddenAt=Date.now();else if(KEY&&hiddenAt&&Date.now()-hiddenAt>60000)lockNow()});
 pinUI();
-openLock("enter");
+if(!(window.crypto&&crypto.subtle)){document.body.innerHTML='<p style="padding:30px;text-align:center">Esta página necesita abrirse con https (por ejemplo desde el enlace de GitHub Pages) para poder cifrar tus datos.</p>'}
+else openLock(store.get(ENC)?"enter":"new1");
 loadCfg();render();
 </script>
 </body>
